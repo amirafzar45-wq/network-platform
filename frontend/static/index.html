@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Network Health Platform</title>
+<style>
+  :root{
+    --bg: #0b0f14;
+    --panel: #10161d;
+    --panel-line: #1e2732;
+    --text: #d7e0e8;
+    --muted: #6b7c8c;
+    --green: #35d07f;
+    --amber: #f0b429;
+    --red: #ef4a5e;
+    --accent: #4d9de0;
+    --mono: "IBM Plex Mono", "Courier New", monospace;
+    --sans: "IBM Plex Sans", Tahoma, sans-serif;
+  }
+  *{ box-sizing: border-box; }
+  body{
+    margin:0; background:var(--bg); color:var(--text);
+    font-family: var(--sans); min-height:100vh;
+  }
+  .topbar{
+    display:flex; align-items:center; justify-content:space-between;
+    padding:14px 24px; border-bottom:1px solid var(--panel-line);
+    background:var(--panel);
+  }
+  .topbar h1{ font-size:15px; letter-spacing:.06em; margin:0; color:var(--muted); font-weight:600;}
+  .topbar h1 b{ color:var(--text); }
+  #login-box{ max-width:340px; margin:80px auto; padding:28px; background:var(--panel);
+    border:1px solid var(--panel-line); border-radius:6px; }
+  #login-box input{ width:100%; padding:10px; margin-bottom:10px; background:#0b0f14;
+    border:1px solid var(--panel-line); color:var(--text); border-radius:4px; font-family:var(--sans);}
+  #login-box button, .btn{ width:100%; padding:10px; background:var(--accent); color:#04121f; border:none;
+    border-radius:4px; font-weight:600; cursor:pointer; }
+  #login-error{ color:var(--red); font-size:13px; min-height:18px; }
+
+  .wrap{ max-width:1080px; margin:0 auto; padding:24px; display:none; }
+  .grid{ display:grid; grid-template-columns: 1.1fr 1fr; gap:16px; }
+  .panel{ background:var(--panel); border:1px solid var(--panel-line); border-radius:6px; padding:18px; }
+  .panel h2{ font-size:12px; text-transform:uppercase; letter-spacing:.08em; color:var(--muted); margin:0 0 14px; }
+
+  .health-score{ font-family:var(--mono); font-size:48px; font-weight:700; }
+  .health-sub{ color:var(--muted); font-size:13px; margin-top:4px; }
+
+  table{ width:100%; border-collapse:collapse; font-size:13px; }
+  th{ text-align:right; color:var(--muted); font-weight:500; padding:6px 4px; border-bottom:1px solid var(--panel-line);}
+  td{ padding:8px 4px; border-bottom:1px solid var(--panel-line); font-family:var(--mono); }
+  .dot{ display:inline-block; width:8px; height:8px; border-radius:50%; margin-left:6px; }
+  .dot.online{ background:var(--green); }
+  .dot.offline{ background:var(--red); }
+  .dot.unknown{ background:var(--muted); }
+
+  .sev-critical{ color:var(--red); }
+  .sev-warning{ color:var(--amber); }
+  .sev-info{ color:var(--accent); }
+
+  .empty{ color:var(--muted); font-size:13px; padding:20px 0; text-align:center; }
+  .actions{ margin-top:12px; display:flex; gap:8px; }
+  .actions input{ flex:1; padding:8px; background:#0b0f14; border:1px solid var(--panel-line); color:var(--text); border-radius:4px; font-family:var(--mono); }
+  .actions button{ padding:8px 14px; background:transparent; border:1px solid var(--accent); color:var(--accent); border-radius:4px; cursor:pointer; }
+  .full{ grid-column: 1 / -1; }
+</style>
+</head>
+<body>
+
+<div class="topbar">
+  <h1>NET<b>WATCH</b> — Network Health Platform</h1>
+  <span id="user-badge" style="color:var(--muted); font-size:13px;"></span>
+</div>
+
+<div id="login-box">
+  <div id="login-error"></div>
+  <input id="login-email" type="email" placeholder="ایمیل" />
+  <input id="login-password" type="password" placeholder="رمز عبور" />
+  <button onclick="login()">ورود</button>
+</div>
+
+<div class="wrap" id="dashboard">
+  <div class="grid">
+    <div class="panel">
+      <h2>Network Health</h2>
+      <div class="health-score" id="health-score">--</div>
+      <div class="health-sub" id="health-sub">در حال بارگذاری...</div>
+    </div>
+
+    <div class="panel">
+      <h2>Discovery سریع</h2>
+      <div class="actions">
+        <input id="scan-subnet" placeholder="192.168.10.0/24" />
+        <button onclick="runScan()">Scan</button>
+      </div>
+      <div id="scan-results" class="empty">نتیجه‌ای هنوز نیست.</div>
+    </div>
+
+    <div class="panel full">
+      <h2>Devices</h2>
+      <table>
+        <thead><tr><th>وضعیت</th><th>نام</th><th>IP</th><th>Vendor</th><th>Health</th><th>Uptime</th></tr></thead>
+        <tbody id="devices-body"></tbody>
+      </table>
+    </div>
+
+    <div class="panel full">
+      <h2>Alerts اخیر</h2>
+      <table>
+        <thead><tr><th>زمان</th><th>شدت</th><th>Rule</th><th>پیام</th></tr></thead>
+        <tbody id="alerts-body"></tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<script>
+const API = "/api";
+let token = localStorage.getItem("nw_token") || "";
+
+function authHeaders(){ return { "Authorization": "Bearer " + token }; }
+
+async function login(){
+  const email = document.getElementById("login-email").value;
+  const password = document.getElementById("login-password").value;
+  const body = new URLSearchParams({ username: email, password });
+  const res = await fetch(`${API}/auth/login`, { method:"POST", body });
+  if(!res.ok){
+    document.getElementById("login-error").textContent = "ورود ناموفق بود.";
+    return;
+  }
+  const data = await res.json();
+  token = data.access_token;
+  localStorage.setItem("nw_token", token);
+  showDashboard();
+}
+
+async function showDashboard(){
+  const me = await fetch(`${API}/auth/me`, { headers: authHeaders() });
+  if(!me.ok){ token=""; localStorage.removeItem("nw_token"); return; }
+  const user = await me.json();
+  document.getElementById("login-box").style.display = "none";
+  document.getElementById("dashboard").style.display = "block";
+  document.getElementById("user-badge").textContent = `${user.email} · ${user.role}`;
+  loadAll();
+  setInterval(loadAll, 30000);
+}
+
+async function loadAll(){
+  loadHealth();
+  loadDevices();
+  loadAlerts();
+}
+
+async function loadHealth(){
+  const res = await fetch(`${API}/network/health`, { headers: authHeaders() });
+  if(!res.ok) return;
+  const h = await res.json();
+  const el = document.getElementById("health-score");
+  const score = h.network_health;
+  el.textContent = score === null || score === undefined ? "--" : score + "%";
+  el.style.color = score >= 90 ? "var(--green)" : score >= 70 ? "var(--amber)" : "var(--red)";
+  document.getElementById("health-sub").textContent =
+    `${h.devices_online}/${h.devices_total} دستگاه آنلاین`;
+}
+
+async function loadDevices(){
+  const res = await fetch(`${API}/devices`, { headers: authHeaders() });
+  if(!res.ok) return;
+  const devices = await res.json();
+  const body = document.getElementById("devices-body");
+  body.innerHTML = "";
+  if(devices.length === 0){
+    body.innerHTML = `<tr><td colspan="6" class="empty">هنوز دستگاهی اضافه نشده.</td></tr>`;
+    return;
+  }
+  for(const d of devices){
+    const tr = document.createElement("tr");
+    tr.innerHTML = `
+      <td><span class="dot ${d.status}"></span>${d.status}</td>
+      <td>${d.name}</td>
+      <td>${d.ip_address}</td>
+      <td>${d.vendor}</td>
+      <td>${d.health_score ?? "--"}</td>
+      <td>${d.uptime_seconds ? Math.floor(d.uptime_seconds/86400) + "d" : "--"}</td>
+    `;
+    body.appendChild(tr);
+  }
+}
+
+async function loadAlerts(){
+  const res = await fetch(`${API}/alerts`, { headers: authHeaders() });
+  if(!res.ok) return;
+  const alerts = await res.json();
+  const body = document.getElementById("alerts-body");
+  body.innerHTML = "";
+  if(alerts.length === 0){
+    body.innerHTML = `<tr><td colspan="4" class="empty">هشداری ثبت نشده.</td></tr>`;
+    return;
+  }
+  for(const a of alerts.slice(0,30)){
+    const tr = document.createElement("tr");
+    tr.innerHTML = `
+      <td>${new Date(a.triggered_at).toLocaleString("fa-IR")}</td>
+      <td class="sev-${a.severity}">${a.severity}</td>
+      <td>${a.rule_name}</td>
+      <td>${a.message}</td>
+    `;
+    body.appendChild(tr);
+  }
+}
+
+async function runScan(){
+  const subnet = document.getElementById("scan-subnet").value || "192.168.10.0/24";
+  const resultsEl = document.getElementById("scan-results");
+  resultsEl.textContent = "در حال اسکن...";
+  const res = await fetch(`${API}/discovery/scan`, {
+    method:"POST",
+    headers: { ...authHeaders(), "Content-Type":"application/json" },
+    body: JSON.stringify({ subnet })
+  });
+  if(!res.ok){ resultsEl.textContent = "خطا در اسکن."; return; }
+  const hosts = await res.json();
+  if(hosts.length === 0){ resultsEl.textContent = "میزبانی پیدا نشد."; return; }
+  resultsEl.innerHTML = hosts.map(h =>
+    `<div style="font-family:var(--mono); font-size:12px; padding:4px 0; border-bottom:1px solid var(--panel-line);">
+      ${h.ip_address} ${h.likely_mikrotik ? "— احتمالاً MikroTik" : ""} (${h.open_ports.join(", ")})
+    </div>`
+  ).join("");
+}
+
+if(token){ showDashboard(); }
+</script>
+
+</body>
+</html>
